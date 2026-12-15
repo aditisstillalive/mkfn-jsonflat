@@ -67,11 +67,9 @@ let colLen = new Int32Array(1);
 let arena = new Uint8Array(1);
 let arenaUsed = 0;
 let pb = new Uint8Array(1); // the current dotted path, decoded UTF-8
-let cCol = new Int32Array(1); // cells: column, start, end, kind
-let cS = new Int32Array(1);
-let cE = new Int32Array(1);
-let cK = new Int32Array(1);
+let cellBuf = new Int32Array(3); // 3 ints a cell: column << 3 | kind, start, end
 let nCells = 0;
+const kindCount = new Int32Array(8); // cells of each kind, to choose what to compile
 let rowStart = new Int32Array(1);
 let nRows = 0;
 const pathLen = new Int32Array(40);
@@ -89,12 +87,9 @@ function reset(n, small) {
   arena = new Uint8Array(small ? 16 : 1 << 14);
   arenaUsed = 0;
   pb = new Uint8Array(n + 64);
-  const cap = small ? 4 : (n >> 4) + 64;
-  cCol = new Int32Array(cap);
-  cS = new Int32Array(cap);
-  cE = new Int32Array(cap);
-  cK = new Int32Array(cap);
+  cellBuf = new Int32Array(3 * (small ? 2 : (n >> 4) + 64));
   nCells = 0;
+  kindCount.fill(0);
   rowStart = new Int32Array(small ? 2 : (n >> 3) + 64);
   nRows = 0;
 }
@@ -162,18 +157,19 @@ function columnOf(len, h) {
   }
 }
 
-function growCells() {
-  const m = cCol.length << 1;
-  let a = new Int32Array(m); a.set(cCol); cCol = a;
-  a = new Int32Array(m); a.set(cS); cS = a;
-  a = new Int32Array(m); a.set(cE); cE = a;
-  a = new Int32Array(m); a.set(cK); cK = a;
+// growth for scanRows, which keeps these arrays in locals: each returns the new array
+function growCells(used) {
+  const a = new Int32Array(cellBuf.length << 1);
+  a.set(cellBuf.subarray(0, used));
+  cellBuf = a;
+  return a;
 }
 
-function growRows() {
+function growRows(used) {
   const a = new Int32Array(rowStart.length << 1);
-  a.set(rowStart);
+  a.set(rowStart.subarray(0, used));
   rowStart = a;
+  return a;
 }
 
 // ---------------------------------------------------------------- escapes
@@ -226,7 +222,15 @@ function unescapeTo(b, i, d, q) {
 
 // ---------------------------------------------------------------- pass 1: scan rows
 function scanRows(b) {
+  // module state in locals (a context-slot load and check per use is avoided); written back at end
   const path = pb;
+  const pLen = pathLen;
+  const pHash = pathHash;
+  const kinds = kindCount;
+  let cells = cellBuf;
+  let nc = 0; // ints used in cells
+  let rows = rowStart;
+  let nr = 0;
   let pos = 0;
   let c = 0;
   while ((c = b[pos]) <= 32) pos++;
@@ -237,18 +241,18 @@ function scanRows(b) {
     if (c === 44) { pos++; continue; }
     // c === '{' : a row
     pos++;
-    if (nRows + 2 > rowStart.length) growRows();
-    rowStart[nRows++] = nCells;
+    if (nr + 2 > rows.length) rows = growRows(nr);
+    rows[nr++] = nc;
     let d = 0;
-    pathLen[0] = 0;
-    pathHash[0] = -2128831035; // FNV offset basis
+    pLen[0] = 0;
+    pHash[0] = -2128831035; // FNV offset basis
     while ((c = b[pos]) <= 32) pos++;
     if (c === 125) { pos++; continue; } // {}
     for (;;) {
       // at a key's opening quote
       pos++;
-      let q = pathLen[d];
-      let h = pathHash[d];
+      let q = pLen[d];
+      let h = pHash[d];
       if (d > 0) { path[q++] = 46; h = Math.imul(h ^ 46, 16777619); }
       for (;;) {
         c = b[pos++];
@@ -269,8 +273,8 @@ function scanRows(b) {
         while ((c = b[pos]) <= 32) pos++;
         if (c !== 125) {
           d++;
-          pathLen[d] = q;
-          pathHash[d] = h;
+          pLen[d] = q;
+          pHash[d] = h;
           continue; // next key, now at its quote
         }
         pos++;
@@ -310,9 +314,12 @@ function scanRows(b) {
           c = pos;
           k = K_RAW;
         }
-        if (nCells === cCol.length) growCells();
-        cCol[nCells] = col; cS[nCells] = s; cE[nCells] = c; cK[nCells] = k;
-        nCells++;
+        if (nc + 3 > cells.length) cells = growCells(nc);
+        cells[nc] = (col << 3) | k;
+        cells[nc + 1] = s;
+        cells[nc + 2] = c;
+        nc += 3;
+        kinds[k]++;
       }
       // after a value: ',' (next key) or '}' (close objects)
       for (;;) {
@@ -328,7 +335,9 @@ function scanRows(b) {
       if (d < 0) break;
     }
   }
-  rowStart[nRows] = nCells;
+  rows[nr] = nc;
+  nRows = nr;
+  nCells = nc / 3;
 }
 
 // ---------------------------------------------------------------- pass 2: write the table
@@ -414,16 +423,19 @@ function writeHeader(names, order, out) {
 }
 
 function writeRows(b, rank, out, p) {
+  const cells = cellBuf;
+  const rows = rowStart;
+  const nr = nRows;
   const C = colCount;
   const keyR = new Int32Array(C + 1);
   const keyI = new Int32Array(C + 1);
   const last = C - 1;
-  for (let row = 0; row < nRows; row++) {
-    const a = rowStart[row], z = rowStart[row + 1];
+  for (let row = 0; row < nr; row++) {
+    const a = rows[row], z = rows[row + 1];
     // order the row's cells by column rank (insertion sort; rows are small)
     let m = 0;
-    for (let i = a; i < z; i++) {
-      const rk = rank[cCol[i]];
+    for (let i = a; i < z; i += 3) {
+      const rk = rank[cells[i] >> 3];
       let j = m++;
       while (j > 0 && keyR[j - 1] > rk) { keyR[j] = keyR[j - 1]; keyI[j] = keyI[j - 1]; j--; }
       keyR[j] = rk; keyI[j] = i;
@@ -437,7 +449,7 @@ function writeRows(b, rank, out, p) {
         commas = rk;
       }
       const i = keyI[j];
-      const k = cK[i], s = cS[i], e = cE[i];
+      const k = cells[i] & 7, s = cells[i + 1], e = cells[i + 2];
       if (k === K_RAW || k === K_ARR) {
         if (e - s > 64) { out.set(b.subarray(s, e), p); p += e - s; }
         else for (let x = s; x < e; x++) out[p++] = b[x];
@@ -487,9 +499,30 @@ function writeTable(b) {
   return out.subarray(0, p);
 }
 
+// Compile a helper ahead of its use only when this input uses it enough to repay the compile;
+// otherwise it runs in the interpreter (or V8 tiers it up by itself, with complete feedback).
+function compileIf(f, uses, threshold) {
+  if (optimizeNext !== null && uses >= threshold) optimizeNext(f);
+}
+
+// backslashes in b, counting no further than cap (each step is one native memchr)
+function countBackslashes(b, cap) {
+  let n = 0;
+  let i = b.indexOf(92);
+  while (i >= 0 && n < cap) {
+    n++;
+    i = b.indexOf(92, i + 2);
+  }
+  return n;
+}
+
 function flattenBuffer(b) {
   reset(b.length, false);
+  compileIf(unescapeTo, countBackslashes(b, 1500), 1500);
   scanRows(b);
+  compileIf(writeEscaped, kindCount[K_ESC], 400);
+  compileIf(writeArray, kindCount[K_ARRW] + kindCount[K_ARRWQ], 300);
+  compileIf(writeDoubled, kindCount[K_ARRQ], 300);
   return writeTable(b);
 }
 
@@ -507,13 +540,15 @@ const WARM_ROWS = [
   '{' + Array.from({ length: 40 }, (_, i) => '"w' + i + '":' + i).join(',') + '}',
 ];
 const WARM = Buffer.from('[' + WARM_ROWS.join(',') + ']\n', 'utf8');
-// Compiled up front: the per-byte and per-cell loops. The escape and array helpers are left to
-// V8's own tiering, so they cost compile time only in inputs that use them a lot.
+// Compiled up front: the per-byte and per-cell loops. The escape and array helpers are compiled
+// only for inputs that use them a lot (see flattenBuffer), but all of them gather feedback here.
 const HOT = [scanRows, columnOf, writeRows];
+const HELPERS = [unescapeTo, writeEscaped, writeArray, writeDoubled];
 
 function warmUp() {
   if (markForOpt === null) return;
   for (const f of HOT) markForOpt(f);
+  for (const f of HELPERS) markForOpt(f);
   reset(WARM.length, true);
   scanRows(WARM);
   writeTable(WARM);
