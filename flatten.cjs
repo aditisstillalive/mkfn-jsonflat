@@ -440,30 +440,30 @@ function writeRows(b, rank, out, p) {
       while (j > 0 && keyR[j - 1] > rk) { keyR[j] = keyR[j - 1]; keyI[j] = keyI[j - 1]; j--; }
       keyR[j] = rk; keyI[j] = i;
     }
+    // cells in rank order, a comma before every column but the first; the pass after the last
+    // cell (j === m) writes the row's trailing commas. Long comma runs (wide sparse tables) go
+    // to the engine's TypedArray fill.
     let commas = 0;
-    for (let j = 0; j < m; j++) {
-      const rk = keyR[j];
-      if (rk > commas) {
-        if (rk - commas > 24) { out.fill(44, p, p + rk - commas); p += rk - commas; }
-        else while (commas < rk) { out[p++] = 44; commas++; }
+    for (let j = 0; ; j++) {
+      const rk = j < m ? keyR[j] : last;
+      let n = rk - commas;
+      if (n > 0) {
+        if (n > 16) {
+          out.fill(44, p, p + n);
+          p += n;
+        } else do out[p++] = 44; while (--n > 0);
         commas = rk;
       }
+      if (j === m) break;
       const i = keyI[j];
       const k = cells[i] & 7, s = cells[i + 1], e = cells[i + 2];
-      if (k === K_RAW || k === K_ARR) {
-        if (e - s > 64) { out.set(b.subarray(s, e), p); p += e - s; }
-        else for (let x = s; x < e; x++) out[p++] = b[x];
-      } else if (k === K_QSTR) {
-        out[p++] = 34;
+      if (k <= K_QSTR || k === K_ARR) {
+        if (k === K_QSTR) out[p++] = 34;
         for (let x = s; x < e; x++) out[p++] = b[x];
-        out[p++] = 34;
+        if (k === K_QSTR) out[p++] = 34;
       } else if (k === K_ESC) p = writeEscaped(b, s, e, out, p);
       else if (k === K_ARRQ) p = writeDoubled(b, s, e, out, p);
       else p = writeArray(b, s, e, out, p, k === K_ARRWQ);
-    }
-    if (last > commas) {
-      if (last - commas > 24) { out.fill(44, p, p + last - commas); p += last - commas; }
-      else while (commas < last) { out[p++] = 44; commas++; }
     }
     out[p++] = 10;
   }
@@ -529,15 +529,15 @@ function flattenBuffer(b) {
 // ---------------------------------------------------------------- warm-up
 // Takes every branch of the hot functions: escapes of each kind in keys and values (one, two,
 // three and four UTF-8 bytes, a surrogate pair), commas and quotes, arrays with and without
-// whitespace and quotes, nested and empty objects, null, long and short cells and comma runs,
-// header names needing quotes, and (with the tables started tiny) every growth path.
+// whitespace and quotes, nested and empty objects, null, header names needing quotes, rows out
+// of column order, a run of more than 16 empty cells (the {} row: 19 columns), and (with the
+// tables started tiny) the growth calls in the scan.
 const WARM_ROWS = [
   '{"a":1,"b\\u0041\\u00e9\\u20ac\\ud83d\\ude00\\n\\"\\\\\\/\\t\\b\\f\\r":"x,y","c":{"d":{"e":null,"f":true}},"g":{},' +
     '"h":[1, "a\\"b" ,{"k":[{}]}],"i":[1,2],"j":["q"],"k":[[3]],"l":[ 4 ],"m":"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\\"\\\\\\/\\b\\f\\n\\r\\t,",' +
-    '"n":"\\u0041","o":false,"p":-1.5e-7,"q,\\"r":"' + 'long text '.repeat(10) + '","s":[' + '7,'.repeat(40) + '7]}',
-  '\r\n\t{ "z" : { "y" : [ ] , "x" : { } } , "c.d.e" : "dotted" }',
+    '"n":"\\u0041","o":false,"p":-1.5e-7,"q,\\"r":"text"}',
+  '\r\n\t{ "z" : { "y" : [ ] , "x" : { } } , "c.d.e" : "dotted", "a": 2, "s": 3, "t": 4, "u": 5 }',
   '{}',
-  '{' + Array.from({ length: 40 }, (_, i) => '"w' + i + '":' + i).join(',') + '}',
 ];
 const WARM = Buffer.from('[' + WARM_ROWS.join(',') + ']\n', 'utf8');
 // Compiled up front: the per-byte and per-cell loops. The escape and array helpers are compiled
