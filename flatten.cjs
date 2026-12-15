@@ -46,7 +46,6 @@ setFlags('--no-turbo-loop-peeling');
 setFlags('--no-turbo-load-elimination');
 setFlags('--no-turbo-store-elimination');
 setFlags('--no-turbo-escape');
-if (process.env.JSONFLAT_V8) setFlags(process.env.JSONFLAT_V8); // TEMP: experiments
 
 // ---------------------------------------------------------------- cell kinds
 const K_RAW = 0; // number, true, false, or a string with no escape and no comma: copy as is
