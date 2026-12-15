@@ -39,13 +39,20 @@ try {
 }
 // Compile on the main thread when asked (no slow code running beside a background compile), and
 // skip TurboFan passes whose compile time this short run never earns back: inlining and loop
-// peeling (they multiply the graph), load/store elimination and escape analysis.
-setFlags('--no-concurrent-recompilation');
-setFlags('--no-turbo-inlining');
-setFlags('--no-turbo-loop-peeling');
-setFlags('--no-turbo-load-elimination');
-setFlags('--no-turbo-store-elimination');
-setFlags('--no-turbo-escape');
+// peeling (they multiply the graph), load/store elimination and escape analysis. Each is only a
+// speed setting, so one that a Node build renames or refuses is skipped, not fatal.
+for (const flag of [
+  '--no-concurrent-recompilation',
+  '--no-turbo-inlining',
+  '--no-turbo-loop-peeling',
+  '--no-turbo-load-elimination',
+  '--no-turbo-store-elimination',
+  '--no-turbo-escape',
+]) {
+  try {
+    setFlags(flag);
+  } catch {}
+}
 
 // ---------------------------------------------------------------- cell kinds
 const K_RAW = 0; // number, true, false, or a string with no escape and no comma: copy as is
