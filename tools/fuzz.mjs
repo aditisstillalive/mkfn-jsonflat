@@ -5,7 +5,9 @@ import { createRequire } from 'node:module';
 import { flatten } from './ref.mjs';
 import { genCase } from './gen.mjs';
 process.env.JSONFLAT_MAIN = '0';
-const { flattenBuffer } = createRequire(import.meta.url)('../flatten.cjs');
+const IMPL = createRequire(import.meta.url)(process.env.JSONFLAT_IMPL || '../flatten.cjs');
+const { flattenBuffer } = IMPL;
+if (IMPL.warmUp) IMPL.warmUp();
 const KINDS = ['log', 'sparse', 'arr', 'deep', 'keys', 'long', 'mixed', 'num', 'api', 'text', 'practice'];
 let bad = 0, n = 0;
 function check(name, buf) {

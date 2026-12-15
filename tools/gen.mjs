@@ -103,6 +103,36 @@ function sparseRow(paths, cols) {
   }
   return o;
 }
+// A row from a vocabulary of paths: no two values for one column, no leaf on another's prefix;
+// sometimes two segments merge into a dotted key (same column), sometimes an empty object is added.
+function pathRow(paths, nf, leafKind, kind) {
+  const o = {};
+  const cols = new Set();
+  for (let i = 0; i < nf; i++) {
+    const p = pick(paths);
+    const name = p.join('.');
+    let clash = cols.has(name);
+    for (const c of cols) if (c.startsWith(name + '.') || name.startsWith(c + '.')) clash = true;
+    if (clash) continue;
+    const segs = p.slice();
+    if (segs.length > 1 && chance(0.08)) { const j = ri(0, segs.length - 2); segs.splice(j, 2, segs[j] + '.' + segs[j + 1]); }
+    let t = o;
+    let ok = true;
+    for (let j = 0; j < segs.length - 1; j++) {
+      const v = t[segs[j]];
+      if (v === undefined) t[segs[j]] = {};
+      else if (typeof v !== 'object' || v === null || Array.isArray(v)) { ok = false; break; }
+      t = t[segs[j]];
+    }
+    const last = segs[segs.length - 1];
+    if (!ok || Object.prototype.hasOwnProperty.call(t, last)) continue;
+    const lk = leafKind === 'mix' ? pick(['', 'num', 'text', 'arr', '', 'empty']) : leafKind;
+    if (lk === 'empty' || (kind === 'mixed' && chance(0.05))) { t[last] = {}; continue; } // names no column
+    cols.add(name);
+    t[last] = leaf(lk);
+  }
+  return o;
+}
 function shuffleKeys(v) {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
   const ks = Object.keys(v);
@@ -187,14 +217,22 @@ export function genCase(kind, seed, scale = 1) {
   const rows = [];
   const target = { log: 5000, sparse: 1100, arr: 400, deep: 1100, keys: 1200, long: 100, mixed: 1100, num: 2400, api: 900, text: 2500, practice: 1000 }[kind];
   const n = Math.max(1, Math.round(target * scale * (0.5 + rnd())));
-  const paths = Array.from({ length: kind === 'practice' ? 900 : 300 }, () => Array.from({ length: ri(1, 4) }, () => key(chance(0.2) ? 'odd' : '')));
+  // [path count, min depth, max depth, min fields, max fields, leaf kind, key style]
+  const P = { log: [20, 1, 2, 0, 4, '', ''], sparse: [300, 1, 4, 2, 8, '', ''], arr: [30, 1, 2, 3, 8, 'arr', ''], deep: [0, 0, 0, 0, 0, '', ''],
+    keys: [100, 1, 3, 5, 15, '', 'odd'], long: [30, 1, 2, 3, 12, 'long', 'long'], mixed: [200, 1, 3, 0, 8, 'mix', ''], num: [60, 2, 3, 5, 12, 'num', ''],
+    api: [90, 1, 3, 10, 30, '', ''], text: [40, 1, 2, 5, 15, 'text', 'odd'], practice: [900, 1, 4, 3, 20, 'mix', 'odd'] }[kind];
+  let paths = Array.from({ length: P[0] }, () => Array.from({ length: ri(P[1], P[2]) }, () => key(P[6] && chance(0.3) ? P[6] : '')));
+  if (kind === 'deep') {
+    const chains = Array.from({ length: 3 }, () => Array.from({ length: 31 }, () => key('')));
+    paths = Array.from({ length: 40 }, () => { const ch = pick(chains); return ch.slice(0, ri(1, 30)).concat(key('')); });
+  }
   for (let r = 0; r < n; r++) {
-    const cols = new Set();
     let row;
-    if (kind === 'sparse' || (kind === 'practice' && chance(0.4))) row = sparseRow(paths, cols);
-    else if (kind === 'log') row = { ts: '2026-12-' + ri(10, 28) + 'T' + ri(10, 23) + ':00:00Z', level: pick(['info', 'warn', 'error']), msg: str(chance(0.1) ? 200 : 30), service: pick(WORDS), context: obj('', 1, 'context', new Set(), 3, ri(0, 4)) };
-    else if (kind === 'deep') row = obj('deep', 0, '', cols, 30, ri(1, 3));
-    else row = obj(kind === 'practice' ? pick(['mixed', 'keys', 'num', 'text', 'arr']) : kind, 0, '', cols, kind === 'api' ? 3 : 5, kind === 'long' ? ri(3, 12) : ri(kind === 'mixed' ? 0 : 1, kind === 'keys' ? 12 : 9));
+    if (kind === 'log') {
+      row = { ts: '2026-12-' + ri(10, 28) + 'T' + ri(10, 23) + ':00:00Z', level: pick(['info', 'warn', 'error']), msg: str(chance(0.1) ? 200 : 30), service: pick(WORDS) };
+      row.context = pathRow(paths, ri(0, 4), '', kind);
+    } else if (kind === 'deep') row = pathRow(paths, ri(2, 8), '', kind);
+    else row = pathRow(paths, ri(P[3], P[4]), P[5], kind);
     if (chance(0.01)) row = {};
     rows.push(row);
   }
